@@ -1,0 +1,59 @@
+# نشر سيرفر كمّي على Render.com — خطوة بخطوة
+
+## المتطلبات:
+- حساب GitHub (مجاني)
+- حساب Render.com (مجاني)
+
+## الخطوات:
+
+### 1) ارفعي المشروع على GitHub:
+```bash
+cd "D:\برنامج حساب كميات"
+git init
+git add .
+git commit -m "KAMMY v1.0"
+# أنشئي repository جديد على github.com ثم:
+git remote add origin https://github.com/USERNAME/kammy.git
+git push -u origin main
+```
+
+### 2) افتحي Render.com:
+- ادخلي على render.com
+- اضغطي "New +" ← "Web Service"
+- اربطي حساب GitHub ← اختاري repository "kammy"
+
+### 3) إعدادات الخدمة:
+- **Name:** kammy-license
+- **Region:** Singapore (أقرب)
+- **Branch:** main
+- **Runtime:** Python 3
+- **Build Command:** `pip install fastapi uvicorn`
+- **Start Command:** `uvicorn server.main:app --host 0.0.0.0 --port $PORT`
+- **Plan:** Free
+
+### 4) متغيرات البيئة (Environment Variables):
+- أضيفي: `KAMMY_ADMIN_TOKEN` = `folla-admin-2024` (أو أي رمز تحبي)
+- أضيفي: `KAMMY_DB` = `/tmp/kammy_licenses.db`
+
+### 5) اضغطي "Create Web Service"
+- بيستغرق 2-3 دقائق
+- بيعطيك رابط زي: `https://kammy-license.onrender.com`
+
+### 6) اختبري:
+- افتحي: `https://kammy-license.onrender.com/health`
+- لازم يرجع: `{"status": "ok", "service": "KAMMY License Server"}`
+
+### 7) لوحة الإدارة:
+- افتحي: `https://kammy-license.onrender.com/admin`
+- إدخلي رمز الإدارة
+- ولّدي كودات + شوفي المشتركين + الإيرادات
+
+### 8) حدّثي رابط السيرفر بالتطبيق:
+- افتحي `app/core/subscription.py`
+- غيّري `SERVER_URL` ل: `https://kammy-license.onrender.com`
+- أعيدي بناء التطبيقات
+
+## ملاحظات:
+- الخطة المجانية: السيرفر بيسقط كل 15 دقيقة بلا زيارة ← أول طلب بياخد 30 ثانية
+- التطبيق بيشتغل بلا نت ← السيرفر بس مطلوب عند التفعيل
+- لو بدك سيرفر دائم: خطة Starter بـ $7/شهر (~26 شيكل)

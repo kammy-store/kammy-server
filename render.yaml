@@ -1,0 +1,17 @@
+# KAMMY License Server — Render.com Deployment
+# الملف: render.yaml — يُوضع بجذر السيرفر
+
+services:
+  - type: web
+    name: kammy-license
+    runtime: python
+    plan: free
+    buildCommand: pip install -r server/requirements.txt
+    startCommand: uvicorn server.main:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: KAMMY_ADMIN_TOKEN
+        sync: false
+      - key: KAMMY_DB
+        value: /tmp/kammy_licenses.db
+      - key: PYTHON_VERSION
+        value: 3.11.6
