@@ -14,7 +14,7 @@ from fastapi import FastAPI, HTTPException, Depends, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.security import APIKeyHeader
 from pydantic import BaseModel
-
+from fastapi.middleware.cors import CORSMiddleware
 import sqlite3
 
 # ─── الإعدادات ───
@@ -24,6 +24,7 @@ SUB_DAYS = 30          # مدة الاشتراك بالأيام
 PRICE_ILS = 50         # السعر بالشيكل
 
 app = FastAPI(title="KAMMY License Server", version="1.0.0")
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 api_key_header = APIKeyHeader(name="X-Admin-Token", auto_error=False)
 
 
