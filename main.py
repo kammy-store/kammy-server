@@ -8,13 +8,18 @@ FastAPI + SQLite — خفيف وسريع ويعمل على Render.com مجانا
 import os
 import secrets
 import string
+import json
+import base64
+import urllib.request
+import urllib.error
 from datetime import datetime, timedelta
 
 from fastapi import FastAPI, HTTPException, Depends, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.security import APIKeyHeader
-from pydantic import BaseModel
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+
 import sqlite3
 
 # ─── الإعدادات ───
@@ -23,7 +28,16 @@ ADMIN_TOKEN = os.environ.get("KAMMY_ADMIN_TOKEN", "folla-admin-2024")
 SUB_DAYS = 30          # مدة الاشتراك بالأيام
 PRICE_ILS = 50         # السعر بالشيكل
 
+# ─── الحفظ الدائم للداتابيزة (GitHub) ───
+# Render المجاني بيمسح ملفات القرص عند النهوض من السكون —
+# فبنحفظ نسخة من الداتابيزة بالمستودع بعد كل عملية، وبنسترجعها عند الإقلاع.
+GH_TOKEN = os.environ.get("KAMMY_GITHUB_TOKEN", "")
+GH_REPO = os.environ.get("KAMMY_GITHUB_REPO",
+                         "kammy-store/kammy-data")   # مستودع خاص (داتابيزة!)
+GH_DB_FILE = "data/kammy_licenses.db"
+
 app = FastAPI(title="KAMMY License Server", version="1.0.0")
+# السماح لصفحة التجربة/الموقع بالاتصال بالـ API (cross-origin)
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 api_key_header = APIKeyHeader(name="X-Admin-Token", auto_error=False)
 
@@ -67,6 +81,96 @@ def init_db():
 
 
 init_db()
+
+
+# ─── الحفظ الدائم للداتابيزة على GitHub ───
+def _gh_headers(content_type: str | None = None) -> dict:
+    h = {"Authorization": f"Bearer {GH_TOKEN}",
+         "Accept": "application/vnd.github+json",
+         "User-Agent": "kammy-server"}
+    if content_type:
+        h["Content-Type"] = content_type
+    return h
+
+
+def gh_backup_db() -> bool:
+    """حفظ الداتابيزة بالمستودع بعد كل عملية تغيير —
+    تضل موجودة حتى لو Render مسح القرص عند النهوض."""
+    if not GH_TOKEN:
+        return False
+    try:
+        with open(DB_PATH, "rb") as f:
+            raw = f.read()
+        if len(raw) < 100:
+            return False
+        url = (f"https://api.github.com/repos/{GH_REPO}"
+               f"/contents/{GH_DB_FILE}")
+        sha = None
+        try:
+            req = urllib.request.Request(url, headers=_gh_headers())
+            with urllib.request.urlopen(req, timeout=20) as r:
+                sha = json.load(r).get("sha")
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                raise
+        body = {"message": "kammy db backup",
+                "content": base64.b64encode(raw).decode()}
+        if sha:
+            body["sha"] = sha
+        req = urllib.request.Request(
+            url, data=json.dumps(body).encode(),
+            headers=_gh_headers("application/json"), method="PUT")
+        with urllib.request.urlopen(req, timeout=30) as r:
+            r.read()
+        print("[backup] db saved to github")
+        return True
+    except Exception as ex:
+        # فشل الحفظ ما بيوقف الخدمة — الكودات المولّدة تضل بالقرص الحالي
+        print(f"[backup] FAILED: {ex}")
+        return False
+
+
+def gh_restore_db() -> None:
+    """استرجاع الداتابيزة من المستودع عند الإقلاع إذا المحلية ممسوحة."""
+    if not GH_TOKEN:
+        return
+    try:
+        con = sqlite3.connect(DB_PATH)
+        n = con.execute("SELECT COUNT(*) FROM codes").fetchone()[0]
+        con.close()
+        if n > 0:
+            return   # المحلية فيها بيانات — ما نمسحها أبداً
+        url = (f"https://api.github.com/repos/{GH_REPO}"
+               f"/contents/{GH_DB_FILE}")
+        req = urllib.request.Request(url, headers=_gh_headers())
+        with urllib.request.urlopen(req, timeout=20) as r:
+            data = json.load(r)
+        raw = base64.b64decode(data.get("content", ""))
+        if not raw.startswith(b"SQLite format 3"):
+            print("[restore] repo file is not a sqlite db — skipped")
+            return
+        tmp = DB_PATH + ".restore"
+        with open(tmp, "wb") as f:
+            f.write(raw)
+        con = sqlite3.connect(tmp)
+        n = con.execute("SELECT COUNT(*) FROM codes").fetchone()[0]
+        con.close()
+        if n == 0:
+            os.remove(tmp)
+            return
+        os.replace(tmp, DB_PATH)
+        print(f"[restore] db restored from github ({n} codes)")
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            print("[restore] no backup in repo yet")
+        else:
+            print(f"[restore] FAILED: {e}")
+    except Exception as ex:
+        print(f"[restore] FAILED: {ex}")
+
+
+# الداتابيزة المحلية فاضية بالتشغيل الأول ← نسترجع آخر نسخة محفوظة
+gh_restore_db()
 
 
 # ─── نماذج الطلبات ───
@@ -116,6 +220,7 @@ async def generate_codes(req: GenerateRequest,
             continue
     con.commit()
     con.close()
+    gh_backup_db()   # حفظ دائم بعد التوليد
     return {"ok": True, "codes": codes, "count": len(codes)}
 
 
@@ -193,6 +298,7 @@ async def activate(req: ActivateRequest):
 
     con.commit()
     con.close()
+    gh_backup_db()   # حفظ دائم بعد التفعيل (يمنع فقدان الاشتراك)
 
     return {
         "ok": True,
@@ -342,65 +448,102 @@ input{background:#0F1826;border:1px solid #273447;color:#EAF0F8;
   <h2>توليد كودات اشتراك</h2>
   <input type="number" id="count" value="10"
          min="1" max="500" placeholder="كم كود؟">
-  <button class="btn" onclick="generate()">ولّد</button>
+  <button class="btn" onclick="generate(this)">ولّد</button>
   <div class="code-list" id="codes"></div>
 </div>
 
 <div class="card">
   <h2>كل الكودات</h2>
-  <button class="btn" onclick="loadCodes()">حدّث</button>
+  <button class="btn" onclick="loadCodes(this)">حدّث</button>
   <table id="table"></table>
 </div>
 
 <script>
-const TOKEN = prompt('أدخل رمز الإدارة:', '');
+// الرمز يُحفظ بعد أول نجاح — ما بتدخليه مع كل فتحة
+let TOKEN = localStorage.getItem('kammy_admin_token') || '';
+if (!TOKEN) {
+  const t = prompt('أدخل رمز الإدارة:', '');
+  if (t) TOKEN = t;
+}
 const H = {'X-Admin-Token': TOKEN, 'Content-Type': 'application/json'};
+const WAIT = '⏳ جاري الاتصال... إذا استغرق — السيرفر يستيقظ من السكون، أعد المحاولة بعد 30 ثانية';
 
 async function loadStats() {
-  const r = await fetch('/api/stats', {headers: H});
-  const d = await r.json();
-  if (!d.ok) return alert('رمز خاطئ');
-  document.getElementById('stats').innerHTML = `
-    <div class="stat"><b>${d.active_subscribers}</b>
-      <span>مشترك نشط</span></div>
-    <div class="stat"><b>${d.used_codes}</b>
-      <span>كود مستعمل</span></div>
-    <div class="stat"><b>${d.available_codes}</b>
-      <span>كود متاح</span></div>
-    <div class="stat"><b>${d.revenue} شيكل</b>
-      <span>إيرادات</span></div>`;
-}
-
-async function generate() {
-  const n = parseInt(document.getElementById('count').value) || 10;
-  const r = await fetch('/api/generate-codes', {
-    method: 'POST',
-    headers: H,
-    body: JSON.stringify({count: n})
-  });
-  const d = await r.json();
-  if (d.ok) {
-    document.getElementById('codes').innerHTML =
-      d.codes.join('<br>');
-    loadStats();
+  const el = document.getElementById('stats');
+  el.innerHTML = '<span style="color:#8FA3BD">' + WAIT + '</span>';
+  try {
+    const r = await fetch('/api/stats', {headers: H});
+    const d = await r.json();
+    if (!d.ok) {
+      el.innerHTML = '<span style="color:#F87171">❌ رمز الإدارة غير صحيح — أعد تحميل الصفحة واكتبي الرمز الصحيح</span>';
+      return;
+    }
+    localStorage.setItem('kammy_admin_token', TOKEN);
+    el.innerHTML = `
+      <div class="stat"><b>${d.active_subscribers}</b>
+        <span>مشترك نشط</span></div>
+      <div class="stat"><b>${d.used_codes}</b>
+        <span>كود مستعمل</span></div>
+      <div class="stat"><b>${d.available_codes}</b>
+        <span>كود متاح</span></div>
+      <div class="stat"><b>${d.revenue} شيكل</b>
+        <span>إيرادات</span></div>`;
+  } catch (e) {
+    el.innerHTML = '<span style="color:#F87171">تعذّر الاتصال — أعد المحاولة بعد 30 ثانية</span>';
   }
 }
 
-async function loadCodes() {
-  const r = await fetch('/api/list-codes', {headers: H});
-  const d = await r.json();
-  if (!d.ok) return;
-  let html = '<tr><th>الكود</th><th>الحالة</th><th>ينتهي</th></tr>';
-  d.codes.forEach(c => {
-    const used = c.is_used;
-    html += `<tr>
-      <td>${c.code}</td>
-      <td class="${used ? 'used' : 'free'}">
-        ${used ? 'مستعمل' : 'متاح'}</td>
-      <td>${c.expires_at ? c.expires_at.slice(0,10) : '—'}</td>
-    </tr>`;
-  });
-  document.getElementById('table').innerHTML = html;
+async function generate(btn) {
+  const box = document.getElementById('codes');
+  const n = parseInt(document.getElementById('count').value) || 10;
+  btn.disabled = true;
+  box.innerHTML = '<span style="color:#8FA3BD">' + WAIT + '</span>';
+  try {
+    const r = await fetch('/api/generate-codes', {
+      method: 'POST',
+      headers: H,
+      body: JSON.stringify({count: n})
+    });
+    const d = await r.json();
+    if (d.ok && d.codes && d.codes.length) {
+      box.innerHTML = d.codes.join('<br>');
+      loadStats();
+      loadCodes();
+    } else {
+      box.innerHTML = '<span style="color:#F87171">❌ فشل التوليد: ' +
+        (d.error || ('HTTP ' + r.status)) + ' — أعد المحاولة</span>';
+    }
+  } catch (e) {
+    box.innerHTML = '<span style="color:#F87171">تعذّر الاتصال — السيرفر يستيقظ، أعد المحاولة بعد 30 ثانية</span>';
+  }
+  btn.disabled = false;
+}
+
+async function loadCodes(btn) {
+  const table = document.getElementById('table');
+  if (btn) btn.disabled = true;
+  try {
+    const r = await fetch('/api/list-codes', {headers: H});
+    const d = await r.json();
+    if (!d.ok) {
+      table.innerHTML = '<tr><td style="color:#F87171">❌ رمز الإدارة غير صحيح</td></tr>';
+      return;
+    }
+    let html = '<tr><th>الكود</th><th>الحالة</th><th>ينتهي</th></tr>';
+    d.codes.forEach(c => {
+      const used = c.is_used;
+      html += `<tr>
+        <td>${c.code}</td>
+        <td class="${used ? 'used' : 'free'}">
+          ${used ? 'مستعمل' : 'متاح'}</td>
+        <td>${c.expires_at ? c.expires_at.slice(0,10) : '—'}</td>
+      </tr>`;
+    });
+    table.innerHTML = html;
+  } catch (e) {
+    table.innerHTML = '<tr><td>تعذّر الاتصال — أعد المحاولة بعد 30 ثانية</td></tr>';
+  }
+  if (btn) btn.disabled = false;
 }
 
 loadStats();

@@ -1,15 +1,20 @@
 # KAMMY License Server — Render.com Deployment
-# الملف: render.yaml — يُوضع بجذر السيرفر
+# ملاحظة: هذا الإعداد يُستخدم عند إنشاء الخدمة من القالب (Blueprint).
+# الخدمة الحالية `kammy-server` مكوّدة يدوياً بنفس الأوامر أدناه.
 
 services:
   - type: web
-    name: kammy-license
+    name: kammy-server
     runtime: python
     plan: free
-    buildCommand: pip install -r server/requirements.txt
-    startCommand: uvicorn server.main:app --host 0.0.0.0 --port $PORT
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
     envVars:
       - key: KAMMY_ADMIN_TOKEN
+        sync: false
+      # رمز GitHub لحفظ الداتابيزة بالمستودع الخاص kammy-data
+      # (يُضاف يدوياً من لوحة Render — لا يُرفع مع الكود أبداً)
+      - key: KAMMY_GITHUB_TOKEN
         sync: false
       - key: KAMMY_DB
         value: /tmp/kammy_licenses.db

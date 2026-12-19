@@ -1,0 +1,19 @@
+# KAMMY — منع نوم السيرفر على Render المجاني
+# كل10 دقائق بيجي طلب صحي فيضل السيرفر مستيقظاً24/7
+# (يعالج: بطء أول فتحة للوحة + بطء تفعيل الكود)
+name: Keep Render awake
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:   # زر تشغيل يدوي من صفحة Actions
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping KAMMY server
+        run: |
+          curl -fsS --max-time 90 https://kammy-server.onrender.com/health \
+            && echo " server is awake" \
+            || echo " ping failed (will retry next schedule)"
