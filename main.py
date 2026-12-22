@@ -188,6 +188,10 @@ class GenerateRequest(BaseModel):
     count: int = 10
 
 
+class RevokeRequest(BaseModel):
+    code: str
+
+
 # ─── دوال مساعدة ───
 def generate_code() -> str:
     """توليد كود بصيغة KAMMY-XXXX-XXXX."""
@@ -374,6 +378,39 @@ async def list_codes(admin: str = Depends(verify_admin)):
     }
 
 
+@app.post("/api/revoke")
+async def revoke_code(req: RevokeRequest,
+                      admin: str = Depends(verify_admin)):
+    """لوحة الإدارة: إلغاء تفعيل كود.
+    الجهاز المرتبط بينوقف فوراً (الاشتراك يصير غير فعّال)،
+    والكود يرجع متاحاً لتفعيل جهاز جديد — لتصحيح أي خطأ."""
+    code = req.code.strip().upper()
+    con = get_db()
+    row = con.execute(
+        "SELECT * FROM codes WHERE code = ?", (code,)).fetchone()
+    if row is None:
+        con.close()
+        return JSONResponse(
+            status_code=404,
+            content={"ok": False, "error": "invalid_code"})
+    if not row["is_used"]:
+        con.close()
+        return {"ok": True, "already_free": True}
+    # 1) إيقاف كل الاشتراكات المرتبطة بهذا الكود
+    con.execute(
+        "UPDATE subscriptions SET is_active=0 WHERE code_id=?",
+        (row["id"],))
+    # 2) تحرير الكود لتفعيل جديد (جهاز بديل / تصحيح خطأ)
+    con.execute(
+        "UPDATE codes SET is_used=0, used_by_device=NULL, "
+        "activated_at=NULL, expires_at=NULL WHERE id=?",
+        (row["id"],))
+    con.commit()
+    con.close()
+    gh_backup_db()   # حفظ دائم بعد الإلغاء
+    return {"ok": True, "revoked": code}
+
+
 @app.get("/api/stats")
 async def stats(admin: str = Depends(verify_admin)):
     """إحصائيات: إيرادات ومشتركين."""
@@ -434,6 +471,11 @@ input{background:#0F1826;border:1px solid #273447;color:#EAF0F8;
            border-radius:8px;padding:10px;margin:8px 0;
            font-family:monospace;font-size:0.9rem;color:#F59E0B;
            max-height:200px;overflow-y:auto;word-break:break-all}
+.mini{background:#7F1D1D;color:#FEE2E2;border:none;border-radius:6px;
+      padding:6px 10px;font-size:0.78rem;cursor:pointer;font-weight:bold;
+      white-space:nowrap}
+.mini:hover{background:#B91C1C}
+.mini:disabled{background:#374151;color:#9CA3AF;cursor:wait}
 </style>
 </head>
 <body>
@@ -529,14 +571,19 @@ async function loadCodes(btn) {
       table.innerHTML = '<tr><td style="color:#F87171">❌ رمز الإدارة غير صحيح</td></tr>';
       return;
     }
-    let html = '<tr><th>الكود</th><th>الحالة</th><th>ينتهي</th></tr>';
+    let html = '<tr><th>الكود</th><th>الجهاز</th><th>الحالة</th><th>ينتهي</th><th></th></tr>';
     d.codes.forEach(c => {
-      const used = c.is_used;
+      const dev = c.used_by ? (c.used_by.length > 14
+        ? c.used_by.slice(0, 12) + '…' : c.used_by) : '—';
       html += `<tr>
         <td>${c.code}</td>
-        <td class="${used ? 'used' : 'free'}">
-          ${used ? 'مستعمل' : 'متاح'}</td>
+        <td>${dev}</td>
+        <td class="${c.is_used ? 'used' : 'free'}">
+          ${c.is_used ? 'مستعمل' : 'متاح'}</td>
         <td>${c.expires_at ? c.expires_at.slice(0,10) : '—'}</td>
+        <td>${c.is_used
+          ? `<button class="mini" onclick="revoke('${c.code}', this)">إلغاء التفعيل</button>`
+          : ''}</td>
       </tr>`;
     });
     table.innerHTML = html;
@@ -544,6 +591,31 @@ async function loadCodes(btn) {
     table.innerHTML = '<tr><td>تعذّر الاتصال — أعد المحاولة بعد 30 ثانية</td></tr>';
   }
   if (btn) btn.disabled = false;
+}
+
+async function revoke(code, btn) {
+  if (!confirm('إلغاء تفعيل الكود ' + code + '؟\n\n' +
+      '• الجهاز المرتبط فيه بينوقف فوراً\n' +
+      '• الكود يرجع متاحاً لتفعيل جهاز جديد')) return;
+  btn.disabled = true;
+  try {
+    const r = await fetch('/api/revoke', {
+      method: 'POST',
+      headers: H,
+      body: JSON.stringify({code: code})
+    });
+    const d = await r.json();
+    if (d.ok) {
+      loadStats();
+      loadCodes();
+    } else {
+      alert('فشل الإلغاء: ' + (d.error || ('HTTP ' + r.status)));
+      btn.disabled = false;
+    }
+  } catch (e) {
+    alert('تعذّر الاتصال — أعد المحاولة بعد 30 ثانية');
+    btn.disabled = false;
+  }
 }
 
 loadStats();
