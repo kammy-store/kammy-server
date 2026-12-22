@@ -481,7 +481,7 @@ input{background:#0F1826;border:1px solid #273447;color:#EAF0F8;
 <body>
 <h1>كمّي | لوحة الإدارة</h1>
 
-<div class="card" id="loginCard" style="display:none">
+<div class="card" id="loginCard">
   <h2>تسجيل الدخول</h2>
   <input type="password" id="tokenInput" placeholder="رمز الإدارة"
          onkeydown="if(event.key==='Enter')login()">
@@ -636,8 +636,8 @@ async function loadCodes(btn) {
 }
 
 async function revoke(code, btn) {
-  if (!confirm('إلغاء تفعيل الكود ' + code + '؟\n\n' +
-      '• الجهاز المرتبط فيه بينوقف فوراً\n' +
+  if (!confirm('إلغاء تفعيل الكود ' + code + '؟\\n\\n' +
+      '• الجهاز المرتبط فيه بينوقف فوراً\\n' +
       '• الكود يرجع متاحاً لتفعيل جهاز جديد')) return;
   btn.disabled = true;
   try {
