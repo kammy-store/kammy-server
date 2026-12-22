@@ -481,6 +481,16 @@ input{background:#0F1826;border:1px solid #273447;color:#EAF0F8;
 <body>
 <h1>كمّي | لوحة الإدارة</h1>
 
+<div class="card" id="loginCard" style="display:none">
+  <h2>تسجيل الدخول</h2>
+  <input type="password" id="tokenInput" placeholder="رمز الإدارة"
+         onkeydown="if(event.key==='Enter')login()">
+  <button class="btn" onclick="login()">دخول</button>
+  <div id="loginMsg" style="margin-top:6px;font-size:0.9rem"></div>
+</div>
+
+<div id="mainUI" style="display:none">
+
 <div class="card">
   <h2>الإحصائيات</h2>
   <div id="stats"></div>
@@ -500,15 +510,46 @@ input{background:#0F1826;border:1px solid #273447;color:#EAF0F8;
   <table id="table"></table>
 </div>
 
+</div>
+
 <script>
-// الرمز يُحفظ بعد أول نجاح — ما بتدخليه مع كل فتحة
+// شاشة دخول محترفة — الرمز يُحفظ بعد أول نجاح
 let TOKEN = localStorage.getItem('kammy_admin_token') || '';
-if (!TOKEN) {
-  const t = prompt('أدخل رمز الإدارة:', '');
-  if (t) TOKEN = t;
-}
-const H = {'X-Admin-Token': TOKEN, 'Content-Type': 'application/json'};
+let H = {'X-Admin-Token': TOKEN, 'Content-Type': 'application/json'};
 const WAIT = '⏳ جاري الاتصال... إذا استغرق — السيرفر يستيقظ من السكون، أعد المحاولة بعد 30 ثانية';
+
+function showLogin(msg) {
+  document.getElementById('loginCard').style.display = '';
+  document.getElementById('mainUI').style.display = 'none';
+  document.getElementById('loginMsg').innerHTML =
+    msg || 'ادخل رمز الإدارة مرة واحدة — يُحفظ بهذا الجهاز.';
+  document.getElementById('tokenInput').focus();
+}
+
+async function login() {
+  TOKEN = document.getElementById('tokenInput').value.trim();
+  if (!TOKEN) return;
+  H = {'X-Admin-Token': TOKEN, 'Content-Type': 'application/json'};
+  const m = document.getElementById('loginMsg');
+  m.innerHTML = '<span style="color:#8FA3BD">⏳ جاري التحقق...</span>';
+  try {
+    const r = await fetch('/api/stats', {headers: H});
+    const d = await r.json();
+    if (d.ok) {
+      localStorage.setItem('kammy_admin_token', TOKEN);
+      m.innerHTML = '';
+      document.getElementById('loginCard').style.display = 'none';
+      document.getElementById('mainUI').style.display = '';
+      loadStats();
+      loadCodes();
+    } else {
+      m.innerHTML = '<span style="color:#F87171">❌ الرمز غير صحيح — حاول مرة ثانية</span>';
+      document.getElementById('tokenInput').select();
+    }
+  } catch (e) {
+    m.innerHTML = '<span style="color:#F87171">تعذّر الاتصال — <a href="#" onclick="login();return false" style="color:#FBBF24">أعد المحاولة</a> (السيرفر يستيقظ خلال دقيقة)</span>';
+  }
+}
 
 async function loadStats() {
   const el = document.getElementById('stats');
@@ -517,7 +558,8 @@ async function loadStats() {
     const r = await fetch('/api/stats', {headers: H});
     const d = await r.json();
     if (!d.ok) {
-      el.innerHTML = '<span style="color:#F87171">❌ رمز الإدارة غير صحيح — أعد تحميل الصفحة واكتبي الرمز الصحيح</span>';
+      localStorage.removeItem('kammy_admin_token');
+      showLogin('<span style="color:#F87171">الرمز المحفوظ غير صحيح — أدخل الرمز من جديد:</span>');
       return;
     }
     localStorage.setItem('kammy_admin_token', TOKEN);
@@ -618,8 +660,14 @@ async function revoke(code, btn) {
   }
 }
 
-loadStats();
-loadCodes();
+async function boot() {
+  if (!TOKEN) { showLogin(); return; }
+  document.getElementById('loginCard').style.display = 'none';
+  document.getElementById('mainUI').style.display = '';
+  loadStats();   // لو الرمز المحفوظ غلط — بترجع تلقائياً لشاشة الدخول
+  loadCodes();
+}
+boot();
 </script>
 </body>
 </html>"""
