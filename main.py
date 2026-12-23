@@ -75,6 +75,15 @@ def init_db():
             end_date TEXT NOT NULL,
             is_active INTEGER DEFAULT 1
         );
+        CREATE TABLE IF NOT EXISTS recoveries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL,
+            code TEXT UNIQUE NOT NULL,
+            created_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            used INTEGER DEFAULT 0,
+            attempts INTEGER DEFAULT 0
+        );
     """)
     con.commit()
     con.close()
@@ -189,6 +198,15 @@ class GenerateRequest(BaseModel):
 
 
 class RevokeRequest(BaseModel):
+    code: str
+
+
+class RecoverRequest(BaseModel):
+    username: str
+
+
+class RecoverCheckRequest(BaseModel):
+    username: str
     code: str
 
 
@@ -411,6 +429,94 @@ async def revoke_code(req: RevokeRequest,
     return {"ok": True, "revoked": code}
 
 
+@app.post("/api/recover-code")
+async def make_recovery(req: RecoverRequest,
+                        admin: str = Depends(verify_admin)):
+    """لوحة الإدارة: توليد رمز استعادة كلمة سر لمستخدم تواصل مع الإدارة.
+    الرمز صالح 24 ساعة، لمرة واحدة، ومرتبط باسم المستخدم."""
+    username = req.username.strip().lower()
+    if not username:
+        return JSONResponse(
+            status_code=400,
+            content={"ok": False, "error": "missing_fields"})
+    code = "RC-" + "".join(
+        secrets.choice(string.ascii_uppercase + string.digits)
+        for _ in range(6))
+    now = datetime.now()
+    con = get_db()
+    con.execute(
+        """INSERT INTO recoveries
+           (username, code, created_at, expires_at)
+           VALUES (?, ?, ?, ?)""",
+        (username, code, now.isoformat(),
+         (now + timedelta(hours=24)).isoformat()))
+    con.commit()
+    con.close()
+    gh_backup_db()
+    return {"ok": True, "username": username, "code": code,
+            "expires_at": (now + timedelta(hours=24)).isoformat()}
+
+
+@app.post("/api/recover-check")
+async def check_recovery(req: RecoverCheckRequest):
+    """التطبيق يتحقق: هل رمز الاستعادة صحيح لاسم المستخدم هذا؟
+    عام (بلا رمز إدارة) — الحماية: الرمز عشوائي + لمرة واحدة + 24 ساعة
+    + حد 5 محاولات خاطئة لكل رمز."""
+    username = req.username.strip().lower()
+    code = req.code.strip().upper()
+    if not username or not code:
+        return JSONResponse(
+            status_code=400,
+            content={"ok": False, "error": "missing_fields"})
+
+    con = get_db()
+    row = con.execute(
+        "SELECT * FROM recoveries WHERE code = ?", (code,)).fetchone()
+
+    if row is None:
+        con.close()
+        return JSONResponse(
+            status_code=404, content={"ok": False, "error": "invalid_code"})
+
+    # نفس الرمز باسم مستخدم مختلف = محاولة تخمين ← نحصيها
+    if row["username"].lower() != username:
+        con.execute(
+            "UPDATE recoveries SET attempts = attempts + 1 WHERE id = ?",
+            (row["id"],))
+        con.commit()
+        con.close()
+        return JSONResponse(
+            status_code=404, content={"ok": False, "error": "invalid_code"})
+
+    if row["attempts"] >= 5:
+        con.close()
+        return JSONResponse(
+            status_code=429,
+            content={"ok": False, "error": "too_many_attempts"})
+    if row["used"]:
+        con.close()
+        return JSONResponse(
+            status_code=409, content={"ok": False, "error": "code_used"})
+    try:
+        exp = datetime.fromisoformat(row["expires_at"])
+    except ValueError:
+        con.close()
+        return JSONResponse(
+            status_code=410, content={"ok": False, "error": "code_expired"})
+    if datetime.now() > exp:
+        con.close()
+        return JSONResponse(
+            status_code=410, content={"ok": False, "error": "code_expired"})
+
+    # نجاح — استهلاك الرمز (لمرة واحدة)
+    con.execute("UPDATE recoveries SET used = 1 WHERE id = ?",
+                (row["id"],))
+    con.commit()
+    con.close()
+    gh_backup_db()
+    return {"ok": True}
+
+
 @app.get("/api/stats")
 async def stats(admin: str = Depends(verify_admin)):
     """إحصائيات: إيرادات ومشتركين."""
@@ -502,6 +608,13 @@ input{background:#0F1826;border:1px solid #273447;color:#EAF0F8;
          min="1" max="500" placeholder="كم كود؟">
   <button class="btn" onclick="generate(this)">ولّد</button>
   <div class="code-list" id="codes"></div>
+</div>
+
+<div class="card">
+  <h2>🔑 استعادة كلمة سر لمستخدم</h2>
+  <input type="text" id="recuser" placeholder="اسم المستخدم (إنجليزي)">
+  <button class="btn" onclick="makeRecovery(this)">ولّد رمز استعادة</button>
+  <div class="code-list" id="reccode"></div>
 </div>
 
 <div class="card">
@@ -658,6 +771,39 @@ async function revoke(code, btn) {
     alert('تعذّر الاتصال — أعد المحاولة بعد 30 ثانية');
     btn.disabled = false;
   }
+}
+
+async function makeRecovery(btn) {
+  const box = document.getElementById('reccode');
+  const uname = document.getElementById('recuser').value.trim();
+  if (!uname) {
+    box.innerHTML = '<span style="color:#F87171">اكتب اسم المستخدم أولاً</span>';
+    return;
+  }
+  btn.disabled = true;
+  box.innerHTML = '<span style="color:#8FA3BD">' + WAIT + '</span>';
+  try {
+    const r = await fetch('/api/recover-code', {
+      method: 'POST',
+      headers: H,
+      body: JSON.stringify({username: uname})
+    });
+    const d = await r.json();
+    if (d.ok) {
+      box.innerHTML =
+        'رمز الاستعادة: <b style="font-size:1.15rem;color:#34D399">' +
+        d.code + '</b><br><span style="color:#8FA3BD;font-family:sans-serif">' +
+        'صالح 24 ساعة × مرة واحدة × لهذا المستخدم فقط.<br>' +
+        'أعطه للزبون: يفتح تطبيقه ← «نسيت كلمة السر؟» ← ' +
+        'يدخل اسمه + الرمز + كلمة سر جديدة.</span>';
+    } else {
+      box.innerHTML = '<span style="color:#F87171">❌ فشل التوليد: ' +
+        (d.error || ('HTTP ' + r.status)) + '</span>';
+    }
+  } catch (e) {
+    box.innerHTML = '<span style="color:#F87171">تعذّر الاتصال — أعد المحاولة بعد 30 ثانية</span>';
+  }
+  btn.disabled = false;
 }
 
 async function boot() {
