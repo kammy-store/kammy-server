@@ -522,12 +522,17 @@ async def check_recovery(req: RecoverCheckRequest):
 
 @app.get("/api/stats")
 async def stats(admin: str = Depends(verify_admin)):
-    """إحصائيات: إيرادات ومشتركين."""
+    """إحصائيات: إيرادات ومشتركين.
+    الإيراد = كل كود باع فعلاً (مرة واحدة لكل كود) —
+    إلغاء التفعيل ما بنقص الإيراد: اللي بفوت ما بطلع."""
     con = get_db()
     total_codes = con.execute(
         "SELECT COUNT(*) FROM codes").fetchone()[0]
     used_codes = con.execute(
         "SELECT COUNT(*) FROM codes WHERE is_used=1").fetchone()[0]
+    sold_codes = con.execute(
+        "SELECT COUNT(DISTINCT code_id) FROM subscriptions"
+    ).fetchone()[0]
     active_subs = con.execute(
         "SELECT COUNT(*) FROM subscriptions "
         "WHERE is_active=1 AND end_date > ?",
@@ -539,7 +544,7 @@ async def stats(admin: str = Depends(verify_admin)):
         "used_codes": used_codes,
         "available_codes": total_codes - used_codes,
         "active_subscribers": active_subs,
-        "revenue": used_codes * PRICE_ILS,
+        "revenue": sold_codes * PRICE_ILS,
     }
 
 
